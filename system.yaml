@@ -1,0 +1,83 @@
+# yaml-language-server: $schema=./system.schema.json
+# Every service, its configuration, its calls and its Azure resources. CI validates this file
+# against system.schema.json, and tests/integration/test_system_description.py checks it against the code.
+student: vstepanenko.ieu2024
+prefix: vstepanenko-ieu2024
+public_url: https://vstepanenkoieu2024ui.z28.web.core.windows.net
+
+ui:
+  path: ui/
+  storage_account: vstepanenkoieu2024ui
+  calls: [bookings, matchmaking]
+
+azure:
+  resource_group: vstepanenko-ieu2024-rg
+  container_apps_environment: vstepanenko-ieu2024-env
+  sql_server: vstepanenko-ieu2024-sql
+  registry: ghcr.io/viktoriiastepp
+
+services:
+  bookings:
+    description: Accounts, courts and court bookings; issues the signed login token both services accept.
+    path: services/bookings
+    openapi: services/bookings/openapi.yaml
+    port_default: 8000
+    health: /health
+    migrations: services/bookings/migrations
+    env: &common-env
+      PORT:
+        description: Port the service listens on.
+        default: 8000
+      DATABASE_URL:
+        description: mssql://user:password@host:1433/database of this service's own database.
+        secret: true
+      TOKEN_SECRET:
+        description: Key that signs and verifies login tokens; the same value in both services.
+        secret: true
+      TOKEN_MAX_AGE_S:
+        description: Seconds a login token stays valid.
+        default: 604800
+      CORS_ORIGINS:
+        description: Comma-separated browser origins allowed to call the API (the UI's URL).
+        default: ""
+      APP_VERSION:
+        description: Version shown by /health; the pipeline sets it to the git commit SHA.
+        default: dev
+      DB_CONNECT_ATTEMPTS:
+        description: Connection attempts with exponential backoff while a paused database resumes.
+        default: 8
+      DB_QUERY_TIMEOUT_S:
+        description: Seconds before a database query is abandoned.
+        default: 30
+    azure:
+      container_app: vstepanenko-ieu2024-bookings
+      sql_database: vstepanenko-ieu2024-bookings-db
+
+  matchmaking:
+    description: Players, level-matched games, balanced 2v2 teams and Elo ratings.
+    path: services/matchmaking
+    openapi: services/matchmaking/openapi.yaml
+    port_default: 8000
+    health: /health
+    migrations: services/matchmaking/migrations
+    env:
+      <<: *common-env
+      BOOKINGS_URL:
+        description: Base URL of the bookings service.
+        default: http://bookings:8000
+      BOOKINGS_TIMEOUT_S:
+        description: Timeout in seconds for every call to the bookings service.
+        default: 2
+    calls:
+      - service: bookings
+        url_env: BOOKINGS_URL
+        endpoints:
+          - GET /bookings/{booking_id}
+          - GET /bookings
+        timeout_s: 2
+        on_failure: >-
+          Listing games keeps working with the last booking details seen and a notice
+          "Court details are temporarily unavailable"; opening a game answers 503 with that message.
+    azure:
+      container_app: vstepanenko-ieu2024-matchmaking
+      sql_database: vstepanenko-ieu2024-matchmaking-db
