@@ -11,7 +11,7 @@ ui:
   calls: [bookings, matchmaking]
 
 azure:
-  resource_group: vstepanenko-ieu2024-rg
+  resource_group: rg-vstepanenko-ieu2024
   container_apps_environment: vstepanenko-ieu2024-env
   sql_server: vstepanenko-ieu2024-sql
   registry: ghcr.io/viktoriiastepp
