@@ -9,6 +9,7 @@ from datetime import datetime
 
 from flask import request
 from werkzeug.exceptions import HTTPException
+from werkzeug.routing import IntegerConverter
 
 log = logging.getLogger(__name__)
 
@@ -33,16 +34,31 @@ def json_body():
     return data
 
 
+# The id columns are SQL Server INT. A larger number can never match a row, and one longer than
+# 38 digits is not even valid SQL, so it is refused here instead of reaching the database.
+SQL_INT_MAX = 2_147_483_647
+
+
+class SqlIntConverter(IntegerConverter):
+    """<int:...> in a URL, limited to the INT range: an id that cannot exist is a 404, not a database error."""
+
+    def __init__(self, url_map, *args, **kwargs):
+        kwargs.setdefault("max", SQL_INT_MAX)
+        super().__init__(url_map, *args, **kwargs)
+
+
 def int_field(data, name):
-    """A required whole number. Accepts 7 or "7"; rejects "abc", 7.5, true and missing values."""
+    """A required whole number. Accepts 7 or "7"; rejects "abc", 7.5, true, missing and out-of-range values."""
     value = data.get(name)
     if isinstance(value, bool):
         raise ApiError(400, f"'{name}' must be a whole number.")
-    if isinstance(value, int):
-        return value
     if isinstance(value, str) and value.strip().isdigit():
-        return int(value)
-    raise ApiError(400, f"'{name}' must be a whole number.")
+        value = int(value)
+    if not isinstance(value, int):
+        raise ApiError(400, f"'{name}' must be a whole number.")
+    if not -SQL_INT_MAX - 1 <= value <= SQL_INT_MAX:
+        raise ApiError(400, f"'{name}' is out of range.")
+    return value
 
 
 def str_field(data, name):
@@ -61,6 +77,7 @@ def datetime_field(data, name):
 
 
 def init_app(app):
+    app.url_map.converters["int"] = SqlIntConverter  # before the blueprints add their routes
     @app.before_request
     def answer_preflight():
         # Browsers send OPTIONS before a cross-origin POST with JSON; answer it without running a route.
