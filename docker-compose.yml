@@ -80,7 +80,7 @@ services:
     healthcheck: *service-health
 
   ui:
-    # the static UI, served as plain files by a stock nginx image (no Dockerfile); on Azure it is a Static Web App
+    # the static UI, served as plain files by a stock nginx image (no Dockerfile); on Azure it is a storage account static website
     image: nginx:1.27-alpine
     volumes:
       - ./ui:/usr/share/nginx/html:ro

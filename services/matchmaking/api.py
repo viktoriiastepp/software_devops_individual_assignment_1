@@ -13,7 +13,7 @@ from werkzeug.routing import IntegerConverter
 
 log = logging.getLogger(__name__)
 
-# Comma-separated list of browser origins allowed to call this service, e.g. the Static Web App URL.
+# Comma-separated list of browser origins allowed to call this service, e.g. the URL of the static website that serves the UI.
 ALLOWED_ORIGINS = {o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()}
 
 
