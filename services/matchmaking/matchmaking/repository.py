@@ -54,15 +54,17 @@ def assign_teams(game_id, team_1_ids, team_2_ids):
 
 
 def record_result(game_id, winning_team, updated_ratings):
-    """Save the winner and every player's new rating in one transaction: all or nothing."""
+    """Save the winner, every player's new rating and one more game played, in one transaction."""
     with db.transaction() as cursor:
         cursor.execute("UPDATE games SET status = 'finished', winning_team = %s WHERE id = %s", (winning_team, game_id))
         for player_id, rating in updated_ratings.items():
-            cursor.execute("UPDATE players SET rating = %s WHERE id = %s", (rating, player_id))
+            cursor.execute(
+                "UPDATE players SET rating = %s, games_played = games_played + 1 WHERE id = %s", (rating, player_id)
+            )
 
 
 def leaderboard(limit=20):
-    return db.fetch_all("SELECT TOP (%s) name, rating FROM players ORDER BY rating DESC", (limit,))
+    return db.fetch_all("SELECT TOP (%s) name, rating, games_played FROM players ORDER BY rating DESC", (limit,))
 
 
 def game_for_booking(booking_id):

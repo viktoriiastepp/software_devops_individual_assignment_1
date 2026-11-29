@@ -23,6 +23,7 @@ def test_full_game_flow_saves_teams_and_new_ratings(clean_db):
     assert game["status"] == "finished"
     assert game["winning_team"] == 1
     assert repo.leaderboard()[0]["rating"] == 1016
+    assert {p["games_played"] for p in repo.leaderboard()} == {1}
 
 
 def test_open_games_list_skips_full_games(clean_db):

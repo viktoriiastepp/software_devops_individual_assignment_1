@@ -77,7 +77,7 @@ def test_only_players_of_a_full_game_record_the_result(client, bookings):
 
 def test_get_requests_never_create_players(client, bookings):
     """Assignment 1 feedback: opening a page inserted a player row. Now only POST routes write."""
-    assert client.get("/players/me", headers=ANA).get_json() == {"name": "ana", "rating": 1000}
+    assert client.get("/players/me", headers=ANA).get_json() == {"name": "ana", "rating": 1000, "games_played": 0}
     assert client.get("/games/mine", headers=ANA).get_json()["games"] == []
     assert client.get("/leaderboard").get_json()["players"] == []
 
@@ -108,4 +108,7 @@ def test_health_and_leaderboard(client, bookings):
     for headers in (BEN, CARLA, DANI):
         client.post(f"/games/{game_id}/join", headers=headers)
     client.post(f"/games/{game_id}/result", json={"winning_team": 2}, headers=ANA)
-    assert client.get("/leaderboard").get_json()["players"][0]["rating"] == 1016
+    top = client.get("/leaderboard").get_json()["players"][0]
+    assert top["rating"] == 1016
+    assert top["games_played"] == 1
+    assert client.get("/players/me", headers=ANA).get_json()["games_played"] == 1

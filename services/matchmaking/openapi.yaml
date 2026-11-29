@@ -90,18 +90,19 @@ paths:
         "409": { description: "Not a full game, not a player in it, or result already recorded", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /players/me:
     get:
-      summary: My rating (1000 for members who have not played yet; creates nothing)
+      summary: My rating and finished games (1000 and 0 for members who have not played yet; creates nothing)
       responses:
         "200":
-          description: My name and rating
+          description: My name, rating and number of finished games
           content:
             application/json:
               schema:
                 type: object
-                required: [name, rating]
+                required: [name, rating, games_played]
                 properties:
                   name: { type: string }
                   rating: { type: integer }
+                  games_played: { type: integer, description: Finished games (added by migration 003) }
         "401": { $ref: "#/components/responses/Unauthorized" }
   /leaderboard:
     get:
@@ -120,10 +121,11 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [name, rating]
+                      required: [name, rating, games_played]
                       properties:
                         name: { type: string }
                         rating: { type: integer }
+                        games_played: { type: integer, description: Finished games (added by migration 003) }
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, description: Token issued by the bookings service }

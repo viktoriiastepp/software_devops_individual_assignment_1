@@ -225,10 +225,12 @@ async function showGames() {
 
 async function showLeaderboard() {
   const [{ players }, me] = await Promise.all([api(MATCHMAKING, "/leaderboard"), api(MATCHMAKING, "/players/me")]);
-  $("my-rating").textContent = "Your rating: " + me.rating;
+  $("my-rating").textContent = "Your rating: " + me.rating + " · games played: " + me.games_played;
   const body = $("leaderboard-body");
-  if (!players.length) return emptyRow(body, 3, "No ratings yet. Finish a game to appear here.");
-  body.replaceChildren(...players.map((p, i) => row([String(i + 1), p.name, String(p.rating)])));
+  if (!players.length) return emptyRow(body, 4, "No ratings yet. Finish a game to appear here.");
+  body.replaceChildren(
+    ...players.map((p, i) => row([String(i + 1), p.name, String(p.rating), String(p.games_played)])),
+  );
 }
 
 const VIEWS = { bookings: showBookings, games: showGames, leaderboard: showLeaderboard };
