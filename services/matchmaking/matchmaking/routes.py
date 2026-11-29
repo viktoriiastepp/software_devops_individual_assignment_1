@@ -143,9 +143,15 @@ def record_result(game_id):
 @require_user
 def me():
     player = repository.get_player(g.user_id)  # read-only: a new member simply has the starting rating
-    return {"name": g.username, "rating": player["rating"] if player else DEFAULT_RATING}
+    if player is None:
+        return {"name": g.username, "rating": DEFAULT_RATING, "games_played": 0}
+    return {"name": g.username, "rating": player["rating"], "games_played": player["games_played"]}
 
 
 @bp.get("/leaderboard")
 def leaderboard():
-    return {"players": [{"name": p["name"], "rating": p["rating"]} for p in repository.leaderboard()]}
+    return {
+        "players": [
+            {"name": p["name"], "rating": p["rating"], "games_played": p["games_played"]} for p in repository.leaderboard()
+        ]
+    }
