@@ -32,26 +32,54 @@ const state = { session: loadSession() };
 
 // --- HTTP --------------------------------------------------------------------
 
+// Both services scale to zero. The first request after an idle period starts a container and may
+// wake a paused database, which takes up to about a minute; meanwhile Azure answers 503 after ~30 s
+// (a page without CORS headers, so the browser reports it as a failed fetch). Reads are safe to
+// repeat, so GET requests wait and retry while showing a "starting up" message. Writes are never
+// repeated automatically: the user gets a clear message and decides when to try again.
+const COLD_START_STATUSES = [502, 503, 504];
+const GET_ATTEMPTS = 4;
+const COLD_START_MESSAGE =
+  "The service is starting up after being idle (this can take about a minute). Please try again shortly.";
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function api(base, path, options = {}) {
+  const method = options.method || "GET";
+  const attempts = method === "GET" ? GET_ATTEMPTS : 1;
   const headers = { "Content-Type": "application/json" };
   if (state.session) headers.Authorization = "Bearer " + state.session.token;
-  let response;
-  try {
-    response = await fetch(base + path, {
-      method: options.method || "GET",
-      headers,
-      body: options.body ? JSON.stringify(options.body) : undefined,
-    });
-  } catch {
-    throw new Error("The service could not be reached. Please try again in a minute.");
+  for (let attempt = 1; ; attempt++) {
+    let response = null;
+    try {
+      response = await fetch(base + path, {
+        method,
+        headers,
+        body: options.body ? JSON.stringify(options.body) : undefined,
+      });
+    } catch {
+      response = null;
+    }
+    const data = response ? await response.json().catch(() => ({})) : {};
+    // Our own services always answer errors with a JSON "error" field (for example matchmaking's
+    // 503 when bookings is down). No response, or a gateway error without that field, means the
+    // service itself is still starting.
+    const startingUp = !response || (COLD_START_STATUSES.includes(response.status) && !data.error);
+    if (startingUp) {
+      if (attempt < attempts) {
+        showMessage("Starting up the service after an idle period, please wait…", "info");
+        await sleep(5000 * attempt);
+        continue;
+      }
+      throw new Error(COLD_START_MESSAGE);
+    }
+    if (attempt > 1) showMessage("");
+    if (response.status === 401 && state.session) {
+      saveSession(null);
+      route();
+    }
+    if (!response.ok) throw new Error(data.error || "Request failed (" + response.status + ").");
+    return data;
   }
-  const data = await response.json().catch(() => ({}));
-  if (response.status === 401 && state.session) {
-    saveSession(null);
-    route();
-  }
-  if (!response.ok) throw new Error(data.error || "Request failed (" + response.status + ").");
-  return data;
 }
 
 // --- small helpers -----------------------------------------------------------
@@ -59,7 +87,7 @@ async function api(base, path, options = {}) {
 function showMessage(text, kind = "error") {
   const box = $("message");
   box.textContent = text;
-  box.className = kind === "success" ? "flash success" : "flash";
+  box.className = kind === "error" ? "flash" : "flash " + kind;
   box.hidden = !text;
 }
 

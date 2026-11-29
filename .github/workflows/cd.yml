@@ -1,0 +1,138 @@
+# CD: on every push to main, run the whole CI workflow first (ci.yml, which also pushes both images to
+# GHCR tagged with the commit SHA), then deploy that same commit to Azure. The pipeline signs in as the
+# managed identity vstepanenko-ieu2024-github through OpenID Connect, so no Azure password exists.
+# Database passwords and the token secret come from GitHub secrets and are stored as Container Apps
+# secrets (secretref), never as plain environment variables. The resource names come from the
+# repository variables PREFIX, RESOURCE_GROUP and UI_STORAGE.
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-azure
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      packages: write
+
+  deploy:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PREFIX: ${{ vars.PREFIX }}
+      RG: ${{ vars.RESOURCE_GROUP }}
+      UI_STORAGE: ${{ vars.UI_STORAGE }}
+      REGISTRY: ghcr.io/${{ github.repository_owner }}
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign in to Azure with OpenID Connect
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Look up the services' and the UI's addresses
+        run: |
+          az extension add --name containerapp --upgrade --yes --only-show-errors
+          bookings_fqdn=$(az containerapp show -n "$PREFIX-bookings" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv)
+          matchmaking_fqdn=$(az containerapp show -n "$PREFIX-matchmaking" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv)
+          ui_url=$(az storage account show -n "$UI_STORAGE" -g "$RG" --query primaryEndpoints.web -o tsv)
+          echo "BOOKINGS_URL=https://$bookings_fqdn" >> "$GITHUB_ENV"
+          echo "MATCHMAKING_URL=https://$matchmaking_fqdn" >> "$GITHUB_ENV"
+          echo "UI_URL=${ui_url%/}" >> "$GITHUB_ENV"
+
+      - name: Store the connection strings and the token secret as Container Apps secrets
+        env:
+          BOOKINGS_DB_PASSWORD: ${{ secrets.BOOKINGS_DB_PASSWORD }}
+          MATCHMAKING_DB_PASSWORD: ${{ secrets.MATCHMAKING_DB_PASSWORD }}
+          TOKEN_SECRET: ${{ secrets.TOKEN_SECRET }}
+        run: |
+          sql_host="$PREFIX-sql.database.windows.net"
+          quote() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
+          az containerapp secret set -n "$PREFIX-bookings" -g "$RG" -o none --secrets \
+            "database-url=mssql://bookings_app:$(quote "$BOOKINGS_DB_PASSWORD")@$sql_host:1433/$PREFIX-bookings-db" \
+            "token-secret=$TOKEN_SECRET"
+          az containerapp secret set -n "$PREFIX-matchmaking" -g "$RG" -o none --secrets \
+            "database-url=mssql://matchmaking_app:$(quote "$MATCHMAKING_DB_PASSWORD")@$sql_host:1433/$PREFIX-matchmaking-db" \
+            "token-secret=$TOKEN_SECRET"
+
+      - name: Deploy bookings (image tagged with this commit)
+        run: |
+          az containerapp ingress update -n "$PREFIX-bookings" -g "$RG" --target-port 8000 -o none
+          az containerapp update -n "$PREFIX-bookings" -g "$RG" -o none \
+            --image "$REGISTRY/bookings:$SHA" \
+            --min-replicas 0 --max-replicas 1 --cpu 0.25 --memory 0.5Gi \
+            --set-env-vars DATABASE_URL=secretref:database-url TOKEN_SECRET=secretref:token-secret \
+              PORT=8000 "CORS_ORIGINS=$UI_URL" "APP_VERSION=$SHA"
+
+      - name: Deploy matchmaking (image tagged with this commit)
+        run: |
+          az containerapp ingress update -n "$PREFIX-matchmaking" -g "$RG" --target-port 8000 -o none
+          az containerapp update -n "$PREFIX-matchmaking" -g "$RG" -o none \
+            --image "$REGISTRY/matchmaking:$SHA" \
+            --min-replicas 0 --max-replicas 1 --cpu 0.25 --memory 0.5Gi \
+            --set-env-vars DATABASE_URL=secretref:database-url TOKEN_SECRET=secretref:token-secret \
+              PORT=8000 "CORS_ORIGINS=$UI_URL" "APP_VERSION=$SHA" "BOOKINGS_URL=$BOOKINGS_URL"
+
+      - name: Publish the UI to the static website with the services' addresses
+        run: |
+          cat > ui/config.js <<CONFIG
+          // Written by the CD pipeline for commit $SHA.
+          window.APP_CONFIG = {
+            BOOKINGS_URL: "$BOOKINGS_URL",
+            MATCHMAKING_URL: "$MATCHMAKING_URL",
+          };
+          CONFIG
+          az storage blob upload-batch --account-name "$UI_STORAGE" --auth-mode login \
+            -d '$web' -s ui --overwrite --content-cache-control "no-cache" -o none
+
+      - name: Health check (waits for the container to start and the database to resume)
+        run: |
+          for url in "$BOOKINGS_URL/health" "$MATCHMAKING_URL/health"; do
+            ok=""
+            for attempt in $(seq 1 30); do
+              code=$(curl -s -o health.json -w '%{http_code}' --max-time 60 "$url" || true)
+              echo "$url attempt $attempt: HTTP $code $(cat health.json 2>/dev/null)"
+              if [ "$code" = "200" ] && grep -Eq "\"version\": ?\"$SHA\"" health.json; then ok=1; break; fi
+              sleep 10
+            done
+            if [ -z "$ok" ]; then echo "::error::$url did not return 200 for commit $SHA"; exit 1; fi
+          done
+
+      - name: Smoke test the live system
+        run: |
+          curl -fsS "$UI_URL/" | grep -q "<html"
+          curl -fsS "$UI_URL/config.js" | grep -q "$BOOKINGS_URL"
+          curl -fsS "$BOOKINGS_URL/courts" | grep -q "Court 1"
+          # CORS: the UI's origin is allowed, any other origin is not.
+          curl -fsS -o /dev/null -D allowed.txt -X OPTIONS -H "Origin: $UI_URL" \
+            -H "Access-Control-Request-Method: POST" "$BOOKINGS_URL/auth/login"
+          grep -qi "access-control-allow-origin: $UI_URL" allowed.txt
+          curl -fsS -o /dev/null -D denied.txt -H "Origin: https://example.com" "$BOOKINGS_URL/courts"
+          if grep -qi "access-control-allow-origin" denied.txt; then echo "::error::CORS allows another origin"; exit 1; fi
+          echo "Live at $UI_URL"
+
+      - name: Show the services' start-up logs if anything failed
+        if: failure()
+        run: |
+          for app in bookings matchmaking; do
+            az containerapp logs show -n "$PREFIX-$app" -g "$RG" --type system --tail 30 || true
+            az containerapp logs show -n "$PREFIX-$app" -g "$RG" --tail 50 || true
+          done
