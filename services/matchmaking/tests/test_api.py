@@ -46,6 +46,15 @@ def test_invalid_inputs_get_400_not_500(client, bookings):
         assert client.post(f"/games/{game_id}/result", json=body, headers=ANA).status_code == 400, body
 
 
+def test_ids_too_large_for_the_database_get_400_or_404_not_500(client, bookings):
+    """SQL Server INT ids stop at 2,147,483,647 and a number over 38 digits is not valid SQL at all."""
+    huge = "9" * 40
+    response = client.post("/games", json={"booking_id": huge}, headers=ANA)
+    assert response.status_code == 400
+    assert response.get_json()["error"] == "'booking_id' is out of range."
+    assert client.get(f"/games/{huge}", headers=ANA).status_code == 404
+
+
 def test_fourth_join_balances_teams_and_result_updates_ratings(client, bookings):
     game_id = open_game(client, bookings).get_json()["id"]
     for headers in (BEN, CARLA):

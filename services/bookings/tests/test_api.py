@@ -89,6 +89,17 @@ def test_invalid_booking_inputs_get_400_with_a_message(client, login):
         assert response.get_json()["error"]
 
 
+def test_ids_too_large_for_the_database_get_400_or_404_not_500(client, login):
+    """SQL Server INT ids stop at 2,147,483,647 and a number over 38 digits is not valid SQL at all."""
+    ana = login("ana")
+    huge = "9" * 40
+    response = client.post("/bookings", json={"court_id": huge, "start_time": slot()}, headers=ana)
+    assert response.status_code == 400
+    assert response.get_json()["error"] == "'court_id' is out of range."
+    assert client.get(f"/bookings/{huge}", headers=ana).status_code == 404
+    assert client.post(f"/bookings/{huge}/cancel", headers=ana).status_code == 404
+
+
 def test_past_and_late_night_bookings_are_rejected(client, login):
     ana = login("ana")
     assert book(client, ana, start=slot(days=-1)).status_code == 400
